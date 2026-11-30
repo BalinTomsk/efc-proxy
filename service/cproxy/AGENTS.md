@@ -10,12 +10,12 @@
 
 `cproxy` is a **C++23 reverse proxy** — the edge between the ASP.NET frontend `fishfind.info` and the
 internal backend droplets. It runs in Docker on **Debian 13 ("trixie")** on droplet
-**159.89.113.225**. It gives `fishfind.info` one REST entry point and forwards inward.
+**<cproxy-droplet>**. It gives `fishfind.info` one REST entry point and forwards inward.
 
-- **Today:** fronts one upstream, `docapi` (droplet `68.183.196.166`,
+- **Today:** fronts one upstream, `docapi` (droplet `<jnode-droplet>`,
   `../../efj-backend/service/docapi`) — requests under `/api/` are proxied there.
 - **0.18.0 (DEPLOYED 2026-09-24, route live):** a second upstream, **waterapi**
-  (`../../efcs-backend/service/waterapi`, station map) on the second backend droplet `137.184.218.128`
+  (`../../efcs-backend/service/waterapi`, station map) on the second backend droplet `<csnode-droplet>`
   (`debian-csnode`), for `/api/v1/water/*`. Off until `CPROXY_WATERAPI_UPSTREAM` is set. See
   "Second upstream: waterapi" below. The transport is VPC peering default-tor1 ↔ default-nyc1.
 - **0.24.0 (DEPLOYED 2026-10-16, route live; 0.23.0 called it news_find):** a third upstream, **news_idx**
@@ -26,8 +26,8 @@ internal backend droplets. It runs in Docker on **Debian 13 ("trixie")** on drop
   git-ignored `docs/do-update.md` has the plan.
 
 ```
-fishfind.info ──►  cproxy (159.89.113.225)  ──►  docapi   (68.183.196.166, VPC 10.118.0.3:8080)
-                    /api/v1/water/* → waterapi   ──►  waterapi (137.184.218.128:8090)  [0.18.0, not deployed]
+fishfind.info ──►  cproxy (<cproxy-droplet>)  ──►  docapi   (<jnode-droplet>, VPC <docapi-vpc>:8080)
+                    /api/v1/water/* → waterapi   ──►  waterapi (<csnode-droplet>:8090)  [0.18.0, not deployed]
                     /api/*          → docapi
                     /health         → local
 ```
@@ -90,7 +90,7 @@ same rule for its `docs/api-reference.html`.
 
 - **DO NOT COMMIT / PUSH / open-merge-close PRs without explicit user permission** (repo `AGENTS.md`).
   Make edits and stop with a status summary unless Git actions are explicitly requested.
-- Deploy target droplet `159.89.113.225`; SSH key in `efc-proxy/secret/proxy`; GHCR token in
+- Deploy target droplet `<cproxy-droplet>`; SSH key in `efc-proxy/secret/proxy`; GHCR token in
   `efc-proxy/secret/ghcr.token`. **Never print secrets.** No deploy without explicit approval.
 - **Repository:** `github.com/BalinTomsk/efc-proxy`. The service is committed on `main` and pushed
   (2026-08-04). In `service/cproxy/` **only `README.md` is tracked** — `AGENTS.md` and `docs/*` are
@@ -480,12 +480,12 @@ the right place to say it, because cproxy is the one that verified the credentia
 
 ### Second upstream: waterapi (0.18.0 — DEPLOYED 2026-09-24)
 
-**Live state:** image `0d7653901db2…4c72`. `CPROXY_WATERAPI_UPSTREAM=http://10.116.0.2:8090` was appended
+**Live state:** image `0d7653901db2…4c72`. `CPROXY_WATERAPI_UPSTREAM=http://<csnode-vpc>:8090` was appended
 to `/mnt/volume_cnode/cproxy/.env` (backups on the droplet: `.env.bak-prewater` and
 `/opt/cproxy/compose.yml.bak-0.17.1`). Startup logs `"waterapi":"/api/v1/water/ -> http://…:8090"`.
 The peering routes are installed by DigitalOcean's `vpc-peering.service` (enabled on both droplets), which
 adds `10.0.0.0/8 via <own gw> dev eth1` at boot. On csnode it only did so after a reboot. cproxy still
-has a hand-added `10.116.0.0/20 via 10.118.0.1` from before its next reboot. The route is removed by
+has a hand-added `<csnode-vpc-cidr> via <jnode-vpc-gateway>` from before its next reboot. The route is removed by
 deleting the dotenv line and running `compose up -d --force-recreate`.
 
 `/api/v1/water/*` (`CPROXY_WATERAPI_PREFIX`) → `CPROXY_WATERAPI_UPSTREAM`. Unset upstream = no water
@@ -516,14 +516,14 @@ route (the prefix reaches docapi and 404s), so the image is safe to deploy befor
   2 ms (10013 ms before fix 2), sid lookup, 400 envelope, readiness showing both breakers.
 - **Transport — DECIDED 2026-09-23: VPC peering (option a below).** Pending: the peering itself is a
   DigitalOcean control-panel action for the user. The local doctl token answers 403 on every VPC call,
-  so it cannot be done from the workstation. After peering, prove `curl http://10.116.0.2:8090/health`
+  so it cannot be done from the workstation. After peering, prove `curl http://<csnode-vpc>:8090/health`
   from this droplet before enabling the route; DO may need a static route if it does not install one.
-  Background: `debian-csnode` is on a **different VPC** (`eth1 10.116.0.2/20`) from
-  cproxy (`10.118.0.0/20`), and cproxy has no route to it (checked 2026-09-23: `ip route` on cproxy shows
-  only `10.118.0.0/20`). Options: (a) DigitalOcean **VPC peering** of the two VPCs (a control-panel
-  action), then bind waterapi to `10.116.0.2:8090` and set `CPROXY_WATERAPI_UPSTREAM=http://10.116.0.2:8090`,
+  Background: `debian-csnode` is on a **different VPC** (`eth1 <csnode-vpc>/20`) from
+  cproxy (`<jnode-vpc-cidr>`), and cproxy has no route to it (checked 2026-09-23: `ip route` on cproxy shows
+  only `<jnode-vpc-cidr>`). Options: (a) DigitalOcean **VPC peering** of the two VPCs (a control-panel
+  action), then bind waterapi to `<csnode-vpc>:8090` and set `CPROXY_WATERAPI_UPSTREAM=http://<csnode-vpc>:8090`,
   keeping the private-path model docapi has; or (b) publish waterapi on csnode's public address, firewall
-  `8090` to cproxy's public IP only, and set `CPROXY_WATERAPI_UPSTREAM=http://137.184.218.128:8090`
+  `8090` to cproxy's public IP only, and set `CPROXY_WATERAPI_UPSTREAM=http://<csnode-droplet>:8090`
   (plain HTTP over the internet, read-only public map data). (a) is the recommended one.
 - **Deploy:** append `CPROXY_WATERAPI_UPSTREAM` to `/mnt/volume_cnode/cproxy/.env` (append, NEVER
   regenerate — see the RabbitMQ warning above), then the usual build → push → pin digest → compose up.
@@ -677,7 +677,7 @@ why cproxy forwards all verbs uniformly without registering per-method routes.
 ## Config (all env; safe defaults)
 
 `CPROXY_LISTEN_ADDR` (0.0.0.0) · `CPROXY_LISTEN_PORT` (8080) · `CPROXY_DOCAPI_UPSTREAM`
-(`http://68.183.196.166:8080`) · `CPROXY_ROUTE_PREFIX` (`/api/`) · `CPROXY_WATERAPI_UPSTREAM` (empty ⇒
+(`http://<jnode-droplet>:8080`) · `CPROXY_ROUTE_PREFIX` (`/api/`) · `CPROXY_WATERAPI_UPSTREAM` (empty ⇒
 no water route) · `CPROXY_WATERAPI_PREFIX` (`/api/v1/water/`; must be strictly inside the route
 prefix) · `CPROXY_API_KEY` (none) ·
 `CPROXY_ALLOWED_METHODS` (all) · `CPROXY_DAYKEY_DB` (empty ⇒ every gated request always 500s) ·
@@ -726,19 +726,19 @@ differently from `-e` — one more reason not to give `""` a meaning.
 
 ## Reachability (WIRED 2026-08-04 — DigitalOcean VPC)
 
-Both droplets sit in the same DigitalOcean VPC on `eth1` (`10.118.0.0/20`): docapi = `10.118.0.3`,
-cproxy = `10.118.0.2`. docapi is published on **both** `127.0.0.1:8080` (its own health checks) **and**
-`10.118.0.3:8080` (the VPC), so cproxy reaches it privately at `http://10.118.0.3:8080` — that is
+Both droplets sit in the same DigitalOcean VPC on `eth1` (`<jnode-vpc-cidr>`): docapi = `<docapi-vpc>`,
+cproxy = `<cproxy-vpc>`. docapi is published on **both** `127.0.0.1:8080` (its own health checks) **and**
+`<docapi-vpc>:8080` (the VPC), so cproxy reaches it privately at `http://<docapi-vpc>:8080` — that is
 `CPROXY_DOCAPI_UPSTREAM` in prod. This is a **private** path: docapi is **not** bound to `0.0.0.0`, so
-it stays off the public internet (verified: `http://68.183.196.166:8080` refuses). The dual-bind is
-baked into the `update-docapi` skill (Step 9 `-p 10.118.0.3:8080:8080`) so future docapi deploys keep
+it stays off the public internet (verified: `http://<jnode-droplet>:8080` refuses). The dual-bind is
+baked into the `update-docapi` skill (Step 9 `-p <docapi-vpc>:8080:8080`) so future docapi deploys keep
 it — **do not drop that bind or cproxy's `/api/*` breaks.**
 
 ---
 
 ## Deployment (prod)
 
-- **Droplet:** `159.89.113.225` (Debian 13 trixie, Docker 29.7.1). SSH key `efc-proxy/secret/proxy`.
+- **Droplet:** `<cproxy-droplet>` (Debian 13 trixie, Docker 29.7.1). SSH key `efc-proxy/secret/proxy`.
 - **Image:** `ghcr.io/balintomsk/cproxy:0.13.0` (token `efc-proxy/secret/ghcr.token`). Live digest is
   pinned in `compose.yml` — currently `sha256:fa491894…25af` (2026-09-11).
 - **Persistent volume `volume-cnode`:** DO block volume, already ext4-formatted + mounted at
@@ -755,7 +755,7 @@ it — **do not drop that bind or cproxy's `/api/*` breaks.**
 - **Rotate secrets:** edit `secret/plaintext.env`, run `secret/Protect-Env.ps1`, then copy `.env`
   (and `master.key` if the key changed) to `/mnt/volume_cnode/cproxy/` (`chown 10001:10001`, `chmod
   0400`) and restart the container. The container crash-loops if an `enc:v1:` value can't be decrypted.
-- **Public edge:** `http://159.89.113.225/` (port 80). `GET /api/*` → docapi; `GET /health` → local.
+- **Public edge:** `http://<cproxy-droplet>/` (port 80). `GET /api/*` → docapi; `GET /health` → local.
   **As of 0.6.1 (2026-08-25): `GET` and `PATCH` are allowed** — every other method still 405s. There
   is still **no `CPROXY_API_KEY`** (so the frontend needs no changes), but **every POST/PATCH
   additionally requires the gateway credential** — a Bearer JWT carrying the day-key (see "JWT
@@ -817,9 +817,9 @@ it — **do not drop that bind or cproxy's `/api/*` breaks.**
 - **Local (2026-08-04):** image built (C++23, cpp-httplib v0.15.3, `config_test` 1/1); `/health` 200;
   404; 502 on unreachable upstream; end-to-end via `traefik/whoami` (path+query + `X-Forwarded-*`);
   API-key 401/200; GET-only 405 on POST.
-- **Prod (2026-08-04):** `http://159.89.113.225/health` → 200 from the public internet;
-  `http://159.89.113.225/api/v1/fish/search?q=trout` → real ranked docapi data over the VPC; public
-  `POST /api/*` → 405 (GET-only); docapi confirmed NOT public (`68.183.196.166:8080` refuses).
+- **Prod (2026-08-04):** `http://<cproxy-droplet>/health` → 200 from the public internet;
+  `http://<cproxy-droplet>/api/v1/fish/search?q=trout` → real ranked docapi data over the VPC; public
+  `POST /api/*` → 405 (GET-only); docapi confirmed NOT public (`<jnode-droplet>:8080` refuses).
 - **Prod (2026-08-25, cproxy 0.6.1):** `/health` → `0.6.1`; `PATCH /api/v1/river/fish/{guid}` with no
   `X-Day-Guid` → `500`, a wrong one → `500`, **the correct day's key → `200`** with a real
   insert/GET-confirmed/cleaned-up round trip through the full stack (gateway → docapi →
