@@ -697,6 +697,8 @@ void an_expired_token_is_refused_on_writes_while_reads_still_flow() {
     cfg.daykey_db_path = db;
     cfg.account_mirror_db_path = mirror;
     cfg.jwt_secret = kTestJwtSecret;
+    cfg.jwt_audience = "example.test";
+    cfg.jwt_audience_configured = true;
     cfg.jwt_leeway_seconds = 60;
     cfg.jwt_require_user = true;  // prod (deploy/compose.yml) -- a write must name an account
     cfg.jwt_clock_sync = false;   // an expired token must not be able to argue its way back in
