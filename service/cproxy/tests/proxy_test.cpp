@@ -668,6 +668,80 @@ void a_junk_client_time_header_is_ignored_not_read_as_zero() {
               ->status == 200);
 }
 
+// Regression, found live on 2026-09-22: a batch client ran past UTC midnight, the token it had
+// minted that morning expired (the frontend sets `exp` to the end of the minting UTC day), and from
+// that second on every PATCH came back `500 internal_error` while every /river/* GET kept working.
+// The report that followed read it as a broken description-PATCH handler; the gateway log said
+// `PATCH /api/v1/river/description/... -> 500 (jwt rejected: token expired)` and docapi was never
+// asked at all.
+//
+// The asymmetry is the whole trap and it is intended: writes are gated, /river/* reads are not, so
+// one dead token reads fine and writes nothing. This pins BOTH halves, plus the deliberate property
+// that made the live failure so hard to read -- the refusal is byte-identical to the one a caller
+// with no credential at all gets, so neither can be told from an ordinary server fault.
+void an_expired_token_is_refused_on_writes_while_reads_still_flow() {
+    TestServer up;
+    install_fake_upstream(up.server);
+    up.server.Patch(R"(/.*)", [](const httplib::Request& req, httplib::Response& res) {
+        res.set_content("upstream:" + req.target, "text/plain");
+    });
+    up.start();
+
+    const std::string db = "proxy_test_expired.daykeys.sqlite";
+    const std::string mirror = "proxy_test_expired.mirror.sqlite";
+    write_uniform_day_key_db(db, "TEST-DAY-KEY");
+    write_admin_mirror(mirror);
+
+    Config cfg;
+    cfg.docapi_upstream = "http://127.0.0.1:" + std::to_string(up.port);
+    cfg.daykey_db_path = db;
+    cfg.account_mirror_db_path = mirror;
+    cfg.jwt_secret = kTestJwtSecret;
+    cfg.jwt_audience = "example.test";
+    cfg.jwt_audience_configured = true;
+    cfg.jwt_leeway_seconds = 60;
+    cfg.jwt_require_user = true;  // prod (deploy/compose.yml) -- a write must name an account
+    cfg.jwt_clock_sync = false;   // an expired token must not be able to argue its way back in
+    TestServer proxy;
+    install_routes(proxy.server, cfg);
+    proxy.start();
+
+    httplib::Client cli("127.0.0.1", proxy.port);
+    // exp = end of the current UTC day shifted 30h into the past, so it is expired whatever time of
+    // day this runs; everything else about the token is exactly what the frontend mints.
+    const std::string expired = mint_skewed_token("TEST-DAY-KEY", -30 * 3600, kPlainProduct);
+    const std::string fresh = mint_token("TEST-DAY-KEY", kPlainProduct);
+    const char* const path = "/api/v1/river/description/C7074DE0-2892-E811-9104-00155D007B12";
+
+    // The read is ungated: the expired token is simply not believed, the caller is a guest, and the
+    // request is served. This is why a client can drain its whole queue and still write nothing.
+    auto read = cli.Get(path, {{"Authorization", bearer(expired)}});
+    CHECK(read && read->status == 200);
+    CHECK(read->body == std::string("upstream:") + path);
+
+    // The write is gated, and the same token is refused -- with nothing in the body to say so.
+    auto write = cli.Patch(path, "{\"noFish\": true}", "application/json");
+    auto expired_write =
+        cli.Patch(path, {{"Authorization", bearer(expired)}}, "{\"noFish\": true}", "application/json");
+    CHECK(expired_write && expired_write->status == 500);
+    CHECK(expired_write->body.find("internal_error") != std::string::npos);
+    CHECK(expired_write->body.find("expired") == std::string::npos);
+    CHECK(expired_write->body.find("jwt") == std::string::npos);
+
+    // ...and it is indistinguishable from presenting no credential at all.
+    CHECK(write && write->status == 500);
+    CHECK(write->body == expired_write->body);
+
+    // A live token from the same account writes through, so nothing above is the gate being broken.
+    auto ok =
+        cli.Patch(path, {{"Authorization", bearer(fresh)}}, "{\"noFish\": true}", "application/json");
+    CHECK(ok && ok->status == 200);
+    CHECK(ok->body == std::string("upstream:") + path);
+
+    std::remove(db.c_str());
+    std::remove(mirror.c_str());
+}
+
 // 0.13.0: the bare X-Day-Guid header is not a credential in ANY configuration. It used to clear the
 // gate until CPROXY_JWT_REQUIRED was turned on; that switch is gone, so there is no setting left that
 // can put a harvested day-key back into service. The header is judged exactly as if it were absent.
@@ -2217,6 +2291,7 @@ int main() {
     a_skew_beyond_the_ceiling_is_refused_rather_than_partly_applied();
     the_clock_sync_switch_turns_the_whole_thing_off();
     a_junk_client_time_header_is_ignored_not_read_as_zero();
+    an_expired_token_is_refused_on_writes_while_reads_still_flow();
     gated_read_path_requires_a_bearer_token();
     the_day_key_header_is_never_a_credential();
     no_secret_shuts_the_gated_surface();
